@@ -1,0 +1,67 @@
+rules_version = '2';
+
+/* ============================================================
+   TubeCron — Firestore Rules
+   Admin lock: role / paid / plan sirf admin badal sakta hai.
+   ============================================================ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    /* Admin check — apna user doc role == "admin" hona chahiye */
+    function isAdmin() {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    /* ---------------- users ---------------- */
+    match /users/{uid} {
+
+      // apna doc + admin sab padh sakta hai
+      allow read: if isOwner(uid) || isAdmin();
+
+      // naya account: khud banata hai, lekin role/user + paid/false force
+      allow create: if isOwner(uid)
+        && request.resource.data.role == 'user'
+        && request.resource.data.paid == false
+        && request.resource.data.uid == uid;
+
+      // user: sirf safe fields edit kar sakta hai
+      allow update: if isOwner(uid)
+        && !request.resource.data.diff(resource.data).affectedKeys()
+             .hasAny(['role', 'paid', 'plan', 'email', 'uid', 'createdAt'])
+        || isAdmin();
+
+      // sirf admin delete kar sakta hai
+      allow delete: if isAdmin();
+    }
+
+    /* ---------------- cron jobs ---------------- */
+    match /jobs/{jobId} {
+
+      // apni jobs + admin sab ki jobs
+      allow read: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
+
+      // nayi job: apne hi naam se, status pending se shuru
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending';
+
+      // user sirf apni job cancel/delete kar sakta hai; status transitions bot (Admin SDK) karta hai
+      allow update, delete: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
+    }
+
+    /* ---------------- settings (global, optional) ---------------- */
+    match /settings/{id} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+  }
+}

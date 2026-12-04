@@ -1,0 +1,252 @@
+/* ============================================================
+   TubeCron Bot — GitHub Actions se har 5 minute chalta hai
+   Firestore ke due jobs uthata hai → video download →
+   YouTube Data API se upload → status update
+   ============================================================ */
+import { initializeApp, cert } from "firebase-admin/app";
+import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+
+const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+initializeApp({ credential: cert(sa), projectId: sa.project_id });
+const db = getFirestore();
+
+const CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
+const MAX_PER_RUN = Number(process.env.MAX_PER_RUN || 6);
+const CHUNK = 8 * 1024 * 1024;
+
+function log(...a) {
+  console.log("[TubeCron]", ...a);
+}
+
+async function getAccessToken(refreshToken) {
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      refresh_token: refreshToken,
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+      grant_type: "refresh_token",
+    }),
+  });
+  const data = await res.json();
+  if (!data.access_token) throw new Error(`token refresh failed: ${data.error || res.status}`);
+  return data.access_token;
+}
+
+/** Google Drive share link → direct download URL */
+function driveDirect(url) {
+  const m = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) || url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (!m) return url;
+  return `https://drive.google.com/uc?export=download&id=${m[1]}`;
+}
+
+async function downloadToFile(url, ext = ".mp4") {
+  const tmp = path.join(os.tmpdir(), `tc_${Date.now()}_${Math.random().toString(36).slice(2)}${ext}`);
+  let finalUrl = url;
+  if (url.includes("drive.google.com")) finalUrl = driveDirect(url);
+  const res = await fetch(finalUrl, { redirect: "follow" });
+  if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
+  const len = Number(res.headers.get("content-length") || 0);
+  if (len && len > 12 * 1024 * 1024 * 1024) throw new Error("file > 12GB");
+  const buf = Buffer.from(await res.arrayBuffer());
+  await fsp.writeFile(tmp, buf);
+  return { tmp, size: buf.length };
+}
+
+async function uploadToYouTube({ accessToken, meta, filePath, size }) {
+  const init = await fetch(
+    "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+        "X-Upload-Content-Type": "video/mp4",
+        "X-Upload-Content-Length": String(size),
+      },
+      body: JSON.stringify(meta),
+    }
+  );
+  if (!init.ok) {
+    const t = await init.text().catch(() => "");
+    throw new Error(`resumable init ${init.status}: ${t.slice(0, 300)}`);
+  }
+  const location = init.headers.get("location");
+  if (!location) throw new Error("no upload session URL");
+
+  const fh = await fsp.open(filePath, "r");
+  try {
+    let start = 0;
+    while (start < size) {
+      const end = Math.min(start + CHUNK, size) - 1;
+      const len = end - start + 1;
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(buf, 0, len, start);
+      const chunk = buf.subarray(0, bytesRead);
+
+      let attempt = 0;
+      for (;;) {
+        attempt++;
+        const put = await fetch(location, {
+          method: "PUT",
+          headers: {
+            "Content-Range": `bytes ${start}-${start + chunk.length - 1}/${size}`,
+            "Content-Length": String(chunk.length),
+          },
+          body: chunk,
+        });
+        if (put.status === 308) {
+          const range = put.headers.get("range") || "";
+          const m = range.match(/bytes=\d+-(\d+)/);
+          start = m ? Number(m[1]) + 1 : start + chunk.length;
+          break;
+        }
+        if (put.status === 200 || put.status === 201) {
+          const body = await put.json().catch(() => ({}));
+          return body.id || null;
+        }
+        if (attempt >= 3) throw new Error(`chunk PUT ${put.status}`);
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
+      }
+    }
+    return null;
+  } finally {
+    await fh.close();
+  }
+}
+
+async function setThumbnail(accessToken, videoId, thumbUrl) {
+  const res = await fetch(thumbUrl);
+  if (!res.ok) return false;
+  const type = res.headers.get("content-type") || "image/jpeg";
+  const buf = Buffer.from(await res.arrayBuffer());
+  const put = await fetch(
+    `https://www.googleapis.com/upload/youtube/v3/thumbnails?videoId=${videoId}`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": type },
+      body: buf,
+    }
+  );
+  return put.ok;
+}
+
+async function processJob(doc) {
+  const job = doc.data();
+  const id = doc.id;
+  log("processing", id, "→", job.title);
+
+  const userSnap = await db.doc(`users/${job.uid}`).get();
+  const user = userSnap.exists ? userSnap.data() : null;
+  if (!user) throw new Error("user not found");
+
+  if (user.plan?.status !== "active" && user.role !== "admin") {
+    throw new Error("plan inactive — admin activation required");
+  }
+  const rt = user.youtube?.refreshToken;
+  if (!rt) throw new Error("YouTube refresh token missing — user connect kare");
+
+  const accessToken = await getAccessToken(rt);
+
+  // download video
+  const src = job.sourceUrl;
+  if (!src) throw new Error("sourceUrl missing");
+  const { tmp, size } = await downloadToFile(src);
+  try {
+    const publishAtISO = new Date(job.publishAt).toISOString();
+    const status = {
+      privacyStatus: job.privacy || "public",
+      selfDeclaredMadeForKids: !!job.madeForKids,
+      embeddable: true,
+      license: "youtube",
+    };
+    // agar abhi tak time nahi hua (early run) to native publishAt laga do
+    if (job.publishAt > Date.now() + 90 * 1000) {
+      status.privacyStatus = "private";
+      status.publishAt = publishAtISO;
+    }
+
+    const meta = {
+      snippet: {
+        title: String(job.title || "").slice(0, 100),
+        description: String(job.description || "").slice(0, 5000),
+        tags: (job.tags || []).slice(0, 30),
+        categoryId: job.categoryId || "22",
+      },
+      status,
+    };
+
+    const videoId = await uploadToYouTube({ accessToken, meta, filePath: tmp, size });
+    if (!videoId) throw new Error("upload finished without video id");
+
+    if (job.thumbUrl) {
+      try {
+        await setThumbnail(accessToken, videoId, job.thumbUrl);
+      } catch (e) {
+        log("thumbnail warn:", e.message);
+      }
+    }
+
+    await doc.ref.update({
+      status: "uploaded",
+      videoId,
+      videoUrl: `https://youtu.be/${videoId}`,
+      processedAt: Date.now(),
+      error: null,
+    });
+    log("✅ uploaded", id, videoId);
+  } finally {
+    await fsp.unlink(tmp).catch(() => {});
+  }
+}
+
+async function main() {
+  if (!CLIENT_ID || !CLIENT_SECRET) throw new Error("GOOGLE_CLIENT_ID/SECRET missing");
+  log("scanning due jobs...");
+
+  const snap = await db
+    .collection("jobs")
+    .where("status", "==", "pending")
+    .limit(50)
+    .get();
+
+  const now = Date.now();
+  const due = snap.docs.filter((d) => Number(d.data().publishAt || 0) <= now);
+  log(`${snap.size} pending, ${due.length} due`);
+
+  let ok = 0,
+    fail = 0;
+  for (const doc of due.slice(0, MAX_PER_RUN)) {
+    try {
+      await doc.ref.update({ status: "processing", startedAt: Date.now() });
+      await processJob(doc);
+      ok++;
+    } catch (e) {
+      fail++;
+      const job = doc.data();
+      const retries = Number(job.retries || 0) + 1;
+      const permanent =
+        /plan inactive|refresh token missing|sourceUrl missing|user not found/.test(e.message);
+      const finalFail = permanent || retries >= 3;
+      await doc.ref.update({
+        status: finalFail ? "failed" : "pending",
+        retries,
+        error: String(e.message || e).slice(0, 500),
+        lastAttemptAt: Date.now(),
+      });
+      log("❌", doc.id, e.message, finalFail ? "(final)" : `(retry ${retries}/3)`);
+    }
+  }
+  log(`done: ${ok} ok, ${fail} failed`);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
