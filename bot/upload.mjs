@@ -289,6 +289,75 @@ async function expireOldCodes() {
   }
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Har bot run ki history Firebase (botRuns) me — admin/cron page dikhate hain */
+async function logRun(data) {
+  try {
+    const col = db.collection("botRuns");
+    await col.add({ at: Date.now(), ...data });
+    const extra = await col.orderBy("at", "desc").skip(100).get();
+    if (!extra.empty) {
+      const b = db.batch();
+      extra.docs.forEach((d) => b.delete(d.ref));
+      await b.commit();
+    }
+  } catch (e) {
+    log("botRuns log failed:", e.message);
+  }
+}
+
+/**
+ * Agle 24h ki exact publish times workflow yml ke schedule me sync karo —
+ * GitHub us exact minute pe trigger karega (har-5-min backup rehta hai).
+ * Best-effort: fail hua to chup-chaap 5-min schedule + wait-logic chalta rehta hai.
+ */
+async function syncSchedule(upcoming) {
+  try {
+    if (!process.env.GITHUB_ACTIONS || !process.env.GH_TOKEN) return false;
+    const repo = process.env.GITHUB_REPOSITORY;
+    if (!repo) return false;
+    const p = ".github/workflows/tubecron-bot.yml";
+    if (!fs.existsSync(p)) return false;
+    const src = fs.readFileSync(p, "utf8");
+
+    const set = new Set();
+    for (const j of upcoming) {
+      const d = new Date(Number(j.publishAt || 0));
+      if (Number.isNaN(d.getTime())) continue;
+      set.add(`${d.getUTCMinutes()} ${d.getUTCHours()} * * *`);
+    }
+    const lines = [...set].slice(0, 30).map((c) => `    - cron: "${c}"`);
+    const block =
+      "  schedule:\n" +
+      "    # auto-synced by bot: exact publish times (UTC) + 5-min backup\n" +
+      '    - cron: "*/5 * * * *"\n' +
+      (lines.length ? lines.join("\n") + "\n" : "");
+
+    const re = /  schedule:\n[\s\S]*?(?=  workflow_dispatch)/;
+    if (!re.test(src)) return false;
+    const next = src.replace(re, block);
+    if (next === src) return false;
+
+    fs.writeFileSync(p, next);
+    const { execSync } = await import("node:child_process");
+    const o = { stdio: "pipe" };
+    execSync('git config user.name "github-actions[bot]"', o);
+    execSync('git config user.email "41898282+github-actions[bot]@users.noreply.github.com"', o);
+    execSync(`git add "${p}"`, o);
+    execSync(`git commit -m "chore(schedule): exact publish times synced [skip ci]"`, o);
+    execSync(
+      `git push https://x-access-token:${process.env.GH_TOKEN}@github.com/${repo}.git HEAD:main`,
+      o
+    );
+    log(`📅 workflow schedule synced — ${set.size} exact time(s)`);
+    return true;
+  } catch (e) {
+    log("schedule sync skipped:", e.message);
+    return false;
+  }
+}
+
 async function main() {
   if (!CLIENT_ID || !CLIENT_SECRET) throw new Error("GOOGLE_CLIENT_ID/SECRET missing");
 
@@ -304,12 +373,19 @@ async function main() {
     .get();
 
   const now = Date.now();
-  const due = snap.docs.filter((d) => Number(d.data().publishAt || 0) <= now);
-  log(`${snap.size} pending, ${due.length} due`);
+  const all = snap.docs.map((d) => ({ snap: d, data: d.data() }));
+  const due = all.filter((x) => Number(x.data.publishAt || 0) <= now);
+  /* aane wale 4 min ke andar exact publish time wali jobs */
+  const soon = all.filter((x) => {
+    const t = Number(x.data.publishAt || 0);
+    return t > now && t <= now + 240000;
+  });
+  log(`${snap.size} pending, ${due.length} due, ${soon.length} in next 4 min`);
 
   let ok = 0,
     fail = 0;
-  for (const doc of due.slice(0, MAX_PER_RUN)) {
+
+  async function runJob(doc) {
     try {
       await doc.ref.update({ status: "processing", startedAt: Date.now() });
       await processJob(doc);
@@ -348,6 +424,49 @@ async function main() {
       log("❌", doc.id, e.message, finalFail ? "(final)" : `(retry ${retries}/3)`);
     }
   }
+
+  /* 1) abhi due jobs */
+  for (const x of due.slice(0, MAX_PER_RUN)) await runJob(x.snap);
+
+  /* 2) EXACT-TIME: aane wali job ke publishAt pe ruk kar usi time upload */
+  if (soon.length && ok + fail < MAX_PER_RUN) {
+    const target = Math.min(...soon.map((x) => Number(x.data.publishAt)));
+    const wait = target - Date.now();
+    if (wait > 0) {
+      log(`⏰ exact publish time ka wait: ${Math.ceil(wait / 1000)}s`);
+      await sleep(wait + 1500);
+    }
+    for (const x of soon) {
+      if (ok + fail >= MAX_PER_RUN) break;
+      const fresh = await x.snap.ref.get();
+      if (
+        fresh.exists &&
+        fresh.data().status === "pending" &&
+        Number(fresh.data().publishAt || 0) <= Date.now() + 2000
+      ) {
+        await runJob(fresh);
+      }
+    }
+  }
+
+  /* 3) agle 24h ki exact times workflow yml me sync (best-effort) */
+  const upcoming = all
+    .map((x) => x.data)
+    .filter((d) => {
+      const t = Number(d.publishAt || 0);
+      return t > now && t <= now + 86400000;
+    });
+  const synced = await syncSchedule(upcoming);
+
+  await logRun({
+    pending: snap.size,
+    due: due.length,
+    soon: soon.length,
+    ok,
+    fail,
+    scheduleSynced: !!synced,
+  });
+
   log(`done: ${ok} ok, ${fail} failed`);
 }
 

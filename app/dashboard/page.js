@@ -10,8 +10,11 @@ import {
   fetchAnalyticsTotals,
   fetchDailyStats,
   getStoredClientId,
+  storeClientId,
   requestYouTubeToken,
+  hasValidToken,
 } from "@/lib/youtube";
+import { saveYtCache } from "@/lib/firebase";
 import { formatNumber, formatDate } from "@/lib/format";
 import { priceFor, countryFlag, countryName } from "@/lib/pricing";
 
@@ -77,14 +80,29 @@ function BarChart({ daily }) {
   );
 }
 
-function AnalyticsPanel({ enabled }) {
-  const [totals, setTotals] = useState(null);
-  const [daily, setDaily] = useState([]);
-  const [state, setState] = useState("loading");
+function AnalyticsPanel({ enabled, initial, onSave, refreshKey }) {
+  const [totals, setTotals] = useState(initial?.totals || null);
+  const [daily, setDaily] = useState(initial?.daily || []);
+  const [state, setState] = useState(initial?.totals ? "ok" : "loading");
+
+  useEffect(() => {
+    if (initial?.totals && !totals) {
+      setTotals(initial.totals);
+      setDaily(initial.daily || []);
+      setState("ok");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial]);
 
   useEffect(() => {
     if (!enabled) return;
+    if (!hasValidToken()) {
+      /* token nahi → popup mat karo; cache dikhao warna hint do */
+      setState(totals ? "ok" : "needs");
+      return;
+    }
     let alive = true;
+    setState(totals ? "ok" : "loading");
     (async () => {
       try {
         const [t, d] = await Promise.all([
@@ -95,17 +113,34 @@ function AnalyticsPanel({ enabled }) {
         setTotals(t);
         setDaily(d);
         setState("ok");
+        onSave?.({ totals: t, daily: d });
       } catch (e) {
         if (!alive) return;
+        if (totals) return; // cache hai → chupchaap cache dikhao
         setState(e.message === "ANALYTICS_DISABLED" ? "disabled" : "error");
       }
     })();
     return () => {
       alive = false;
     };
-  }, [enabled]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, refreshKey]);
 
   if (!enabled) return null;
+
+  if (state === "needs") {
+    return (
+      <div className="card mt-2">
+        <div className="row wrap" style={{ gap: 12 }}>
+          <span className="chip chip-info">📊 Analytics</span>
+          <p className="muted small" style={{ flex: 1, minWidth: 240 }}>
+            Deep analytics (28-day totals + daily chart) dikhane ke liye <b>Refresh</b> dabao —
+            pehle grant ho chuka hai to bina popup ke aa jayega.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (state === "loading" || state === "idle") {
     return (
@@ -238,7 +273,11 @@ function DashboardBody({ user, userData }) {
   const [videos, setVideos] = useState([]);
   const [err, setErr] = useState("");
   const [lastSync, setLastSync] = useState(null);
+  const [cacheChecked, setCacheChecked] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const timer = useRef(null);
+  const autoTried = useRef(false);
+  const hydratedRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -248,14 +287,60 @@ function DashboardBody({ user, userData }) {
       setLastSync(new Date());
       const v = await fetchMyVideos(50);
       setVideos(v);
+      /* Firebase me save — agli baar bina popup ke turant dikhega */
+      saveYtCache(user?.uid, {
+        ytStats: s,
+        ytVideos: v.slice(0, 30),
+        ytFetchedAt: Date.now(),
+      });
     } catch (e) {
       setErr(e.message || "Load fail hua");
     }
-  }, []);
+  }, [user?.uid]);
+
+  /* Firebase se: client ID auto + cache-first data + ek dafa silent auto-connect */
+  useEffect(() => {
+    if (!userData) return;
+
+    const fbId = userData.api?.googleClientId || "";
+    if (fbId && !getStoredClientId()) storeClientId(fbId);
+
+    /* pehli baar: Firebase ka cache turant dikhao (bina Google popup) */
+    if (!hydratedRef.current) {
+      hydratedRef.current = true;
+      if (userData.ytStats) {
+        setStats(userData.ytStats);
+        setVideos(userData.ytVideos || []);
+        if (userData.ytFetchedAt) setLastSync(new Date(userData.ytFetchedAt));
+      }
+      setCacheChecked(true);
+    }
+
+    if (!autoTried.current) {
+      autoTried.current = true;
+      (async () => {
+        if (hasValidToken()) {
+          load();
+          return;
+        }
+        /* pehle connect ho chuka = silent auth (bina popup) */
+        if (userData.ytFetchedAt || userData.youtube?.refreshToken) {
+          try {
+            await requestYouTubeToken();
+            load();
+          } catch {
+            /* popup block/cancel — Firebase cache hi dikhta rahega */
+          }
+        }
+      })();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userData]);
 
   useEffect(() => {
-    load();
-    timer.current = setInterval(load, 30000);
+    timer.current = setInterval(() => {
+      if (hasValidToken()) load();
+    }, 30000);
     return () => clearInterval(timer.current);
   }, [load]);
 
@@ -274,7 +359,7 @@ function DashboardBody({ user, userData }) {
     <>
       <div className="row-between wrap mb-2" style={{ gap: 14 }}>
         <div>
-          <h1 style={{ fontSize: "clamp(24px,4vw,34px)", fontWeight: 900 }}>
+          <h1 className="grad-text" style={{ fontSize: "clamp(24px,4vw,34px)", fontWeight: 900 }}>
             Assalam-o-Alaikum, {userData?.displayName?.split(" ")[0] || "Creator"} 👋
           </h1>
           <p className="muted small mt-1">
@@ -288,7 +373,13 @@ function DashboardBody({ user, userData }) {
               Live · {lastSync.toLocaleTimeString()}
             </span>
           )}
-          <button className="btn btn-sm btn-ghost" onClick={load}>
+          <button
+            className="btn btn-sm btn-ghost"
+            onClick={() => {
+              setRefreshKey((k) => k + 1);
+              load();
+            }}
+          >
             🔄 Refresh
           </button>
         </div>
@@ -306,7 +397,13 @@ function DashboardBody({ user, userData }) {
         </div>
       )}
 
-      {!stats ? (
+      {!stats && !cacheChecked ? (
+        <div className="grid-4 mb-2">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="card skeleton" style={{ height: 110 }} />
+          ))}
+        </div>
+      ) : !stats ? (
         <ChannelConnect onConnected={load} />
       ) : (
         <>
@@ -372,7 +469,21 @@ function DashboardBody({ user, userData }) {
           </div>
 
           {/* deep analytics */}
-          <AnalyticsPanel enabled={true} />
+          <AnalyticsPanel
+            enabled={true}
+            refreshKey={refreshKey}
+            initial={{
+              totals: userData?.ytTotals || null,
+              daily: userData?.ytDaily || [],
+            }}
+            onSave={(p) =>
+              saveYtCache(user?.uid, {
+                ytTotals: p.totals,
+                ytDaily: p.daily,
+                ytAnalyticsAt: Date.now(),
+              })
+            }
+          />
 
           {/* top videos */}
           <TopVideos videos={videos} />

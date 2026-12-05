@@ -35,8 +35,14 @@ function SettingsBody({ user, userData }) {
   useEffect(() => {
     if (!user) return;
     const stored = getStoredClientId();
-    setClientId(stored);
-    setSavedId(stored);
+    const fromFb = userData?.api?.googleClientId || "";
+    /* Client ID auto: localStorage → warna Firebase (users/{uid}.api) */
+    const id = stored || fromFb;
+    if (id) {
+      setClientId(id);
+      setSavedId(id);
+      if (!stored && fromFb) storeClientId(fromFb);
+    }
     setCountry(userData?.country || "");
     setName(userData?.displayName || "");
   }, [user, userData]);

@@ -67,6 +67,8 @@ export default function SignupPage() {
 
   return (
     <div className="auth-wrap container">
+      <div className="orb orb-1" />
+      <div className="orb orb-3" />
       <div className="card glass auth-card" style={{ width: "min(470px, 94vw)" }}>
         <Link href="/" style={{ display: "block" }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}

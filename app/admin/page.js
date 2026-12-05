@@ -4,13 +4,14 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import AuthGate from "@/components/AuthGate";
 import { watchAllUsers, adminSetPlan, adminUpdateUser } from "@/lib/firebase";
-import { watchAllCronJobs } from "@/lib/firebase";
+import { watchAllCronJobs, watchBotRuns } from "@/lib/firebase";
 import { priceFor, countryFlag, countryName } from "@/lib/pricing";
 import { formatDate, statusChip, formatDateTimeLocal } from "@/lib/format";
 
 function AdminBody({ user, userData }) {
   const [users, setUsers] = useState([]);
   const [jobs, setJobs] = useState([]);
+  const [runs, setRuns] = useState([]);
   const [tab, setTab] = useState("users");
   const [q, setQ] = useState("");
   const [msg, setMsg] = useState(null);
@@ -22,9 +23,11 @@ function AdminBody({ user, userData }) {
     if (!isAdmin) return;
     const un1 = watchAllUsers(setUsers);
     const un2 = watchAllCronJobs(setJobs);
+    const un3 = watchBotRuns(setRuns);
     return () => {
       un1();
       un2();
+      un3();
     };
   }, [isAdmin]);
 
@@ -150,7 +153,55 @@ function AdminBody({ user, userData }) {
         >
           ⏰ All Cron Jobs
         </button>
+        <button
+          className={`btn btn-sm ${tab === "runs" ? "btn-primary" : "btn-ghost"}`}
+          onClick={() => setTab("runs")}
+        >
+          🤖 Bot History
+        </button>
       </div>
+
+      {tab === "runs" && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run Time</th>
+                <th>Pending</th>
+                <th>Due</th>
+                <th>Exact-soon</th>
+                <th>✅ OK</th>
+                <th>❌ Fail</th>
+                <th>Yml Sync</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((r) => (
+                <tr key={r.id}>
+                  <td className="small">{formatDateTimeLocal(r.at)}</td>
+                  <td className="small">{r.pending ?? "—"}</td>
+                  <td className="small">{r.due ?? "—"}</td>
+                  <td className="small">{r.soon ?? "—"}</td>
+                  <td className="small" style={{ color: "var(--ok)", fontWeight: 800 }}>
+                    {r.ok ?? 0}
+                  </td>
+                  <td className="small" style={{ color: "var(--err)", fontWeight: 800 }}>
+                    {r.fail ?? 0}
+                  </td>
+                  <td className="small">{r.scheduleSynced ? "📅 synced" : "—"}</td>
+                </tr>
+              ))}
+              {runs.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="center muted" style={{ padding: 30 }}>
+                    Abhi koi bot run record nahi — agla run (≤5 min) yahan dikhega
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {tab === "users" ? (
         <>
@@ -247,7 +298,7 @@ function AdminBody({ user, userData }) {
             </table>
           </div>
         </>
-      ) : (
+      ) : tab === "jobs" ? (
         <>
         <div className="form-note mb-2">
           ⏳ <b>Queue:</b> bot har 5 min GitHub Actions pe khud chalta hai — jaise hi{" "}
@@ -296,7 +347,7 @@ function AdminBody({ user, userData }) {
           </table>
         </div>
         </>
-      )}
+      ) : null}
 
       <div className="card mt-3">
         <h3 style={{ fontWeight: 900, marginBottom: 8 }}>🔐 Admin Lock — Rules kaise kaam karti hain</h3>

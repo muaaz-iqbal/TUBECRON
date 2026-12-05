@@ -52,6 +52,8 @@ export default function LoginPage() {
 
   return (
     <div className="auth-wrap container">
+      <div className="orb orb-1" />
+      <div className="orb orb-2" />
       <div className="card glass auth-card">
         <Link href="/" style={{ display: "block" }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}

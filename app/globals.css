@@ -659,10 +659,14 @@ h1, h2, h3 {
   display: grid;
   place-items: center;
   padding: 40px 0 70px;
+  position: relative;
+  overflow: hidden;
 }
 .auth-card {
   width: min(440px, 94vw);
   padding: 32px 28px;
+  position: relative;
+  z-index: 1;
 }
 .auth-card .logo {
   width: 64px;

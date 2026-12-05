@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import AuthGate from "@/components/AuthGate";
-import { createCronJob, watchCronJobs, deleteCronJob } from "@/lib/firebase";
+import { createCronJob, watchCronJobs, deleteCronJob, watchBotRuns } from "@/lib/firebase";
 import { formatDateTimeLocal, statusChip, isoToInputValue } from "@/lib/format";
 
 function CronBody({ user, userData }) {
   const [jobs, setJobs] = useState([]);
+  const [lastRun, setLastRun] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -26,7 +27,12 @@ function CronBody({ user, userData }) {
 
   useEffect(() => {
     if (!user) return;
-    return watchCronJobs(user.uid, setJobs);
+    const un1 = watchCronJobs(user.uid, setJobs);
+    const un2 = watchBotRuns((runs) => setLastRun(runs[0] || null));
+    return () => {
+      un1();
+      un2();
+    };
   }, [user]);
 
   function set(k, v) {
@@ -249,8 +255,15 @@ function CronBody({ user, userData }) {
         <>
         <div className="form-note mb-2">
           ⏳ <b>Queue mode:</b> har job apne <b>Publish At</b> time pe queued rehti hai — GitHub
-          bot har 5 min chalta hai aur time nikalte hi <b>exact isi time pe upload</b> kar deta
-          hai (≤5 min andar). Token expire ho to red banner Settings pe dikhega.
+          bot exact time pe (ruko kar) <b>usi minute upload</b> karta hai. Agar koi job miss ho
+          to agla run (≤5 min) turant pakad leta hai.{" "}
+          {lastRun && (
+            <span className="chip chip-muted" style={{ marginLeft: 6 }}>
+              🤖 Last run: {formatDateTimeLocal(lastRun.at)} · {lastRun.due ?? 0} due ·{" "}
+              <span style={{ color: "var(--ok)" }}>{lastRun.ok ?? 0}✅</span>{" "}
+              <span style={{ color: "var(--err)" }}>{lastRun.fail ?? 0}❌</span>
+            </span>
+          )}
         </div>
         <div className="table-wrap">
           <table>
