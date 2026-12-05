@@ -100,9 +100,17 @@ function AdminBody({ user, userData }) {
             <span className="lock-badge">🔐 Firestore rules se locked</span>
           </p>
         </div>
-        <div className="row">
+        <div className="row wrap" style={{ gap: 8 }}>
           <span className="chip chip-hot">{users.length} users</span>
           <span className="chip chip-ok">{activeUsers} active</span>
+          <a
+            className="btn btn-sm btn-primary"
+            href="https://github.com/muaaz-iqbal/TUBECRON/actions/workflows/tubecron-bot.yml"
+            target="_blank"
+            rel="noreferrer"
+          >
+            ▶ Run Bot Now
+          </a>
         </div>
       </div>
 
@@ -161,6 +169,7 @@ function AdminBody({ user, userData }) {
                   <th>Country</th>
                   <th>Price</th>
                   <th>Plan</th>
+                  <th>YouTube</th>
                   <th>Role</th>
                   <th>Joined</th>
                   <th style={{ textAlign: "right" }}>Actions</th>
@@ -187,6 +196,19 @@ function AdminBody({ user, userData }) {
                         <span className={active ? "chip chip-ok" : "chip chip-warn"}>
                           {active ? "Active" : "Inactive"}
                         </span>
+                      </td>
+                      <td>
+                        {u.youtube?.expired ? (
+                          <span className="chip chip-err" title="Refresh token expire — Re-connect zaroori">
+                            ⚠️ expired
+                          </span>
+                        ) : u.youtube?.refreshToken ? (
+                          <span className="chip chip-ok" title={u.youtube.title || ""}>
+                            ✅ connected
+                          </span>
+                        ) : (
+                          <span className="chip chip-muted">— none</span>
+                        )}
                       </td>
                       <td>
                         <span className={u.role === "admin" ? "chip chip-hot" : "chip chip-muted"}>
@@ -216,7 +238,7 @@ function AdminBody({ user, userData }) {
                 })}
                 {filteredUsers.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="center muted" style={{ padding: 30 }}>
+                    <td colSpan={8} className="center muted" style={{ padding: 30 }}>
                       Koi user nahi mila
                     </td>
                   </tr>
@@ -226,6 +248,12 @@ function AdminBody({ user, userData }) {
           </div>
         </>
       ) : (
+        <>
+        <div className="form-note mb-2">
+          ⏳ <b>Queue:</b> bot har 5 min GitHub Actions pe khud chalta hai — jaise hi{" "}
+          <b>Publish At</b> ka time nikalta hai, agla bot run video upload kar deta hai (exact
+          time se ≤5 min). Abhi chahiye to upar <b>▶ Run Bot Now</b> dabao.
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
@@ -267,6 +295,7 @@ function AdminBody({ user, userData }) {
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       <div className="card mt-3">

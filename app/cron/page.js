@@ -246,6 +246,12 @@ function CronBody({ user, userData }) {
           </button>
         </div>
       ) : (
+        <>
+        <div className="form-note mb-2">
+          ⏳ <b>Queue mode:</b> har job apne <b>Publish At</b> time pe queued rehti hai — GitHub
+          bot har 5 min chalta hai aur time nikalte hi <b>exact isi time pe upload</b> kar deta
+          hai (≤5 min andar). Token expire ho to red banner Settings pe dikhega.
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
@@ -301,6 +307,7 @@ function CronBody({ user, userData }) {
             </tbody>
           </table>
         </div>
+        </>
       )}
     </>
   );

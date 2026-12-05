@@ -254,6 +254,7 @@ async function handleOAuthCodes() {
               thumbnail: channel?.snippet?.thumbnails?.default?.url || null,
               subscriberCount: Number(channel?.statistics?.subscriberCount || 0),
               connectedAt: Date.now(),
+              expired: false,
             },
             updatedAt: Date.now(),
           },
@@ -317,13 +318,31 @@ async function main() {
       fail++;
       const job = doc.data();
       const retries = Number(job.retries || 0) + 1;
+
+      /* Refresh token expire ho gaya → user doc pe flag + friendly error */
+      const tokenDead = /invalid_grant|token refresh failed/i.test(String(e.message));
+      if (tokenDead && job.uid) {
+        try {
+          await db
+            .doc(`users/${job.uid}`)
+            .set(
+              { youtube: { expired: true, expiredAt: Date.now() }, updatedAt: Date.now() },
+              { merge: true }
+            );
+        } catch {}
+      }
+      const errMsg = tokenDead
+        ? "YouTube refresh token EXPIRED (7-din testing limit) — user: Settings → Re-connect, aur OAuth app ko Google Cloud me PUBLISH karo"
+        : String(e.message || e).slice(0, 500);
+
       const permanent =
+        tokenDead ||
         /plan inactive|refresh token missing|sourceUrl missing|user not found/.test(e.message);
       const finalFail = permanent || retries >= 3;
       await doc.ref.update({
         status: finalFail ? "failed" : "pending",
         retries,
-        error: String(e.message || e).slice(0, 500),
+        error: errMsg,
         lastAttemptAt: Date.now(),
       });
       log("❌", doc.id, e.message, finalFail ? "(final)" : `(retry ${retries}/3)`);

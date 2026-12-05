@@ -185,6 +185,15 @@ function SettingsBody({ user, userData }) {
 
       {msg && <div className={msg.k === "ok" ? "form-ok" : "form-err"}>{msg.t}</div>}
 
+      {userData?.youtube?.expired && (
+        <div className="form-err mb-2">
+          ⚠️ <b>YouTube refresh token expire ho gaya</b> (Google testing mode = 7 din ki limit) —
+          is liye auto-upload ruk gaya. <b>Permanent solution:</b> Google Cloud → OAuth consent
+          screen → <b>Publish App</b> dabao (refresh token phir kabhi expire nahi hoga) → phir
+          neeche <b>Re-connect Auto-Upload</b> karo.
+        </div>
+      )}
+
       <div className="grid-2">
         {/* ---------- Account ---------- */}
         <div className="card">

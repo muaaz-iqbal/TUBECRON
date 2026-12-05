@@ -296,6 +296,16 @@ function DashboardBody({ user, userData }) {
 
       {err && <div className="form-err">{err} — agar authorized nahi ho to neeche connect karo.</div>}
 
+      {userData?.youtube?.expired && (
+        <div className="form-err mb-2">
+          ⚠️ Auto-upload ruk gaya — <b>refresh token expire</b> ho gaya (7-din testing limit).{" "}
+          <Link href="/settings" className="link-red">
+            Settings → Re-connect Auto-Upload
+          </Link>{" "}
+          karo aur Google Cloud mein app ko <b>Publish</b> karo (permanent token ke liye).
+        </div>
+      )}
+
       {!stats ? (
         <ChannelConnect onConnected={load} />
       ) : (
