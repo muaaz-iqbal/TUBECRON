@@ -2,16 +2,27 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import AuthGate from "@/components/AuthGate";
 import {
   saveApiSettings,
   updateProfileFields,
   resetPassword,
+  createOAuthPending,
+  updateOAuthPending,
+  watchOAuthPending,
 } from "@/lib/settings-helpers";
 import { priceFor, countryFlag, countryName, COUNTRIES } from "@/lib/pricing";
 import { getStoredClientId, storeClientId, disconnectYouTube, fetchMyChannel } from "@/lib/youtube";
 
+const UPLOAD_SCOPES = [
+  "https://www.googleapis.com/auth/youtube.upload",
+  "https://www.googleapis.com/auth/youtube.readonly",
+  "https://www.googleapis.com/auth/youtube.analytics.readonly",
+].join(" ");
+
 function SettingsBody({ user, userData }) {
+  const router = useRouter();
   const [clientId, setClientId] = useState("");
   const [savedId, setSavedId] = useState("");
   const [country, setCountry] = useState("");
@@ -19,6 +30,7 @@ function SettingsBody({ user, userData }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [channel, setChannel] = useState(null);
+  const [pending, setPending] = useState(null);
 
   useEffect(() => {
     if (!user) return;
@@ -28,6 +40,50 @@ function SettingsBody({ user, userData }) {
     setCountry(userData?.country || "");
     setName(userData?.displayName || "");
   }, [user, userData]);
+
+  /* ---------- OAuth return handler (code → Firestore → bot) ---------- */
+  useEffect(() => {
+    if (!user) return;
+    const p = new URLSearchParams(window.location.search);
+    const yt = p.get("yt");
+    const code = p.get("code");
+    const state = p.get("state");
+    const why = p.get("why");
+    if (!yt) return;
+
+    const clean = () => window.history.replaceState({}, "", "/settings");
+
+    if (yt === "oauth" && code && state) {
+      updateOAuthPending(state, {
+        code,
+        status: "coded",
+        codeAt: Date.now(),
+      })
+        .then(() => {
+          setMsg({
+            k: "ok",
+            t: "✅ Google code mil gaya! Bot (GitHub Actions) abhi refresh token exchange karega — 5 min mein channel connect ho jayega. Neeche status dekho.",
+          });
+        })
+        .catch((e) => setMsg({ k: "err", t: "Code save fail: " + (e.message || e) }))
+        .finally(clean);
+    } else if (yt === "denied") {
+      setMsg({ k: "err", t: "Google ne permission deny kar diya: " + (why || "") });
+      clean();
+    } else if (yt === "missing_client") {
+      setMsg({ k: "err", t: "Client ID missing — pehle upar save karo." });
+      clean();
+    } else if (yt && yt !== "oauth") {
+      setMsg({ k: "err", t: "OAuth issue: " + yt });
+      clean();
+    }
+  }, [user]);
+
+  /* ---------- live pending status ---------- */
+  useEffect(() => {
+    if (!user) return;
+    return watchOAuthPending(user.uid, setPending);
+  }, [user]);
 
   const price = priceFor(country || userData?.country);
 
@@ -40,7 +96,7 @@ function SettingsBody({ user, userData }) {
       try {
         await saveApiSettings(user.uid, { googleClientId: clientId.trim() });
       } catch {}
-      setMsg({ k: "ok", t: "✅ Google Client ID save ho gaya." });
+      setMsg({ k: "ok", t: "✅ Google Client ID save ho gaya (browser + Firestore)." });
     } finally {
       setBusy(false);
     }
@@ -51,7 +107,7 @@ function SettingsBody({ user, userData }) {
     setBusy(true);
     try {
       await updateProfileFields(user.uid, { country, displayName: name });
-      setMsg({ k: "ok", t: "✅ Profile update ho gayi — pricing: " + price.display + "/mo" });
+      setMsg({ k: "ok", t: "✅ Profile update — pricing: " + price.display + "/mo" });
     } catch (e) {
       setMsg({ k: "err", t: e.message || "Update fail" });
     } finally {
@@ -59,7 +115,8 @@ function SettingsBody({ user, userData }) {
     }
   }
 
-  async function connect() {
+  /* ---------- GIS connect (analytics — instant, 1h token) ---------- */
+  async function connectAnalytics() {
     setMsg(null);
     try {
       if (!getStoredClientId()) throw new Error("Pehle Client ID save karo.");
@@ -67,16 +124,42 @@ function SettingsBody({ user, userData }) {
       await requestYouTubeToken();
       const ch = await fetchMyChannel();
       setChannel(ch);
-      setMsg({ k: "ok", t: `✅ Connected: ${ch?.snippet?.title || "channel"}` });
+      setMsg({ k: "ok", t: `✅ Analytics connected: ${ch?.snippet?.title || "channel"}` });
     } catch (e) {
       setMsg({ k: "err", t: e.message || "Connect fail" });
+    }
+  }
+
+  /* ---------- OAuth redirect connect (refresh token → bot, permanent) ---------- */
+  async function connectCron() {
+    setMsg(null);
+    try {
+      if (!savedId) throw new Error("Pehle Client ID save karo.");
+      const state =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+      const redirectUri = `${window.location.origin}/api/youtube/callback`;
+      await createOAuthPending(state, user.uid, redirectUri);
+      const params = new URLSearchParams({
+        client_id: savedId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        access_type: "offline",
+        prompt: "consent select_account",
+        scope: UPLOAD_SCOPES,
+        state,
+      });
+      window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    } catch (e) {
+      setMsg({ k: "err", t: e.message || "Redirect fail" });
     }
   }
 
   function disconnect() {
     disconnectYouTube();
     setChannel(null);
-    setMsg({ k: "ok", t: "YouTube access disconnect ho gaya." });
+    setMsg({ k: "ok", t: "Session YouTube access disconnect ho gaya." });
   }
 
   async function sendReset() {
@@ -90,12 +173,14 @@ function SettingsBody({ user, userData }) {
   }
 
   const planActive = userData?.plan?.status === "active";
+  const ytConnected = !!userData?.youtube?.refreshToken;
+  const pendStatus = pending?.status;
 
   return (
     <>
       <div className="mb-2">
         <h1 style={{ fontSize: "clamp(24px,4vw,32px)", fontWeight: 900 }}>⚙️ Settings</h1>
-        <p className="muted small mt-1">Account, API aur plan — sab yahan</p>
+        <p className="muted small mt-1">Account, API, connects aur plan — sab yahan</p>
       </div>
 
       {msg && <div className={msg.k === "ok" ? "form-ok" : "form-err"}>{msg.t}</div>}
@@ -141,7 +226,9 @@ function SettingsBody({ user, userData }) {
               <b className={planActive ? "" : "grad-text"}>
                 {planActive ? "🟢 Active" : "🟡 Inactive"} · {price.display}/mo
               </b>
-              <div className="muted small">{countryFlag(userData?.country)} {countryName(userData?.country)}</div>
+              <div className="muted small">
+                {countryFlag(userData?.country)} {countryName(userData?.country)}
+              </div>
             </div>
             {!planActive && (
               <Link href="/#pricing" className="btn btn-sm btn-ghost">
@@ -156,11 +243,11 @@ function SettingsBody({ user, userData }) {
           </button>
         </div>
 
-        {/* ---------- API ---------- */}
+        {/* ---------- API & Connects ---------- */}
         <div className="card">
           <div className="row-between mb-2">
             <h3 style={{ fontWeight: 900 }}>🔌 API & YouTube</h3>
-            <span className="lock-badge">🔐 Server env secret</span>
+            <span className="lock-badge">🔐 Secrets: GitHub only</span>
           </div>
 
           <div className="field">
@@ -173,32 +260,41 @@ function SettingsBody({ user, userData }) {
               spellCheck={false}
             />
             <span className="form-note">
-              Google Cloud Console → Credentials → OAuth Client ID (Web). Redirect URI:{" "}
-              <span className="kbd">{typeof window !== "undefined" ? window.location.origin : ""}/api/youtube/callback</span>
+              Google Cloud → Credentials → Web application. Redirect:{" "}
+              <span className="kbd">
+                {typeof window !== "undefined" ? window.location.origin : ""}/api/youtube/callback
+              </span>
             </span>
           </div>
 
-          <div className="row" style={{ gap: 10 }}>
-            <button className="btn btn-primary" onClick={saveApi} disabled={busy}>
-              💾 Save Client ID
-            </button>
-            <button className="btn btn-ghost" onClick={connect} disabled={!savedId}>
-              🔗 Connect Channel
-            </button>
-            <button className="btn btn-ghost" onClick={disconnect}>
-              Unlink
-            </button>
-          </div>
+          <button className="btn btn-primary" onClick={saveApi} disabled={busy}>
+            💾 Save Client ID
+          </button>
 
           <div className="divider-line" />
 
-          <div className="stat-label mb-2">Connection status</div>
-          {channel ? (
-            <div className="row">
+          {/* Connect 1 — analytics */}
+          <div className="row-between mb-1">
+            <b className="small">📊 Analytics Connect</b>
+            <span className="chip chip-muted">instant · 1 hr session</span>
+          </div>
+          <p className="form-note mb-2">
+            Dashboard ke live counts, views aur deep analytics ke liye.
+          </p>
+          <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+            <button className="btn btn-ghost btn-sm" onClick={connectAnalytics} disabled={!savedId}>
+              🔗 Connect (Analytics)
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={disconnect}>
+              Unlink session
+            </button>
+          </div>
+          {channel && (
+            <div className="row" style={{ gap: 10 }}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={channel.snippet?.thumbnails?.default?.url} alt="" className="avatar" />
               <div>
-                <b>{channel.snippet?.title}</b>
+                <b className="small">{channel.snippet?.title}</b>
                 <div className="muted small">
                   👥 {Number(channel.statistics?.subscriberCount || 0).toLocaleString()} subs ·{" "}
                   {channel.statistics?.videoCount || 0} videos
@@ -208,26 +304,62 @@ function SettingsBody({ user, userData }) {
                 Linked
               </span>
             </div>
-          ) : (
-            <p className="muted small">
-              {savedId
-                ? "Client ID saved — ab 'Connect Channel' dabao."
-                : "Client ID save karke channel connect karo."}
-            </p>
           )}
 
           <div className="divider-line" />
 
-          <div className="stat-label mb-2">Cron Bot (GitHub Actions)</div>
+          {/* Connect 2 — cron / refresh token */}
+          <div className="row-between mb-1">
+            <b className="small">🤖 Auto-Upload Connect (Cron)</b>
+            <span className={ytConnected ? "chip chip-ok" : "chip chip-warn"}>
+              {ytConnected ? "● Connected" : "● Not connected"}
+            </span>
+          </div>
+          <p className="form-note mb-2">
+            Permanent refresh token — isi se bot schedule videos upload karega. Code aane ke baad
+            GitHub bot 5 min mein exchange kar deta hai (secrets sirf GitHub pe hain).
+          </p>
+
+          {ytConnected && (
+            <div className="row wrap" style={{ gap: 8, marginBottom: 8 }}>
+              <span className="tag">✅ {userData?.youtube?.title || "channel"}</span>
+              <span className="tag">
+                connected {userData?.youtube?.connectedAt ? new Date(userData.youtube.connectedAt).toLocaleDateString() : ""}
+              </span>
+            </div>
+          )}
+
+          {pendStatus && ["waiting", "coded", "error"].includes(pendStatus) && (
+            <div
+              className={`form-${pendStatus === "error" ? "err" : "ok"}`}
+              style={{ marginBottom: 10 }}
+            >
+              {pendStatus === "waiting" && "⏳ Google consent complete hone ka wait ho raha hai..."}
+              {pendStatus === "coded" && "🔄 Code mil gaya — bot refresh token exchange karega (max 5 min). Page refresh karo."}
+              {pendStatus === "error" && `❌ Exchange fail: ${pending?.error || ""}`}
+            </div>
+          )}
+
+          <button
+            className="btn btn-primary btn-block"
+            onClick={connectCron}
+            disabled={!savedId || pendStatus === "waiting" || pendStatus === "coded"}
+          >
+            {ytConnected ? "🔁 Re-connect Auto-Upload" : "🤖 Connect Auto-Upload (Cron)"}
+          </button>
+
+          <div className="divider-line" />
+
+          <div className="stat-label mb-2">Bot Status (GitHub Actions)</div>
           <div className="row wrap" style={{ gap: 7 }}>
-            <span className="tag">Schedule: */5 * * * *</span>
-            <span className="tag">FIREBASE_SERVICE_ACCOUNT</span>
-            <span className="tag">GOOGLE_CLIENT_ID</span>
-            <span className="tag">GOOGLE_CLIENT_SECRET</span>
+            <span className="tag">cron: */5 * * * *</span>
+            <span className="tag">GOOGLE_CLIENT_ID ✓ GitHub</span>
+            <span className="tag">GOOGLE_CLIENT_SECRET ✓ GitHub</span>
+            <span className="tag">FIREBASE_SERVICE_ACCOUNT ✓ GitHub</span>
           </div>
           <p className="form-note mt-1">
-            Bot sirf tab upload karega jab user ka YouTube refresh token Firestore mein maujood ho aur
-            plan status active ho.
+            Vercel pe koi secret nahi — website public data use karti hai, saara private kaam bot
+            (GitHub) karta hai.
           </p>
 
           <div className="divider-line" />
@@ -241,7 +373,7 @@ function SettingsBody({ user, userData }) {
         <div className="row-between wrap" style={{ gap: 14 }}>
           <div>
             <h3 style={{ fontWeight: 900 }}>⚠️ Danger Zone</h3>
-            <p className="muted small mt-1">Account session khatam karo — dobara login zaroori.</p>
+            <p className="muted small mt-1">Session khatam karo — dobara login zaroori.</p>
           </div>
           <button
             className="btn btn-danger"

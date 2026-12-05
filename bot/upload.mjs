@@ -206,8 +206,94 @@ async function processJob(doc) {
   }
 }
 
+/** OAuth codes exchange — Vercel pe koi secret nahi, sab yahan (GitHub secrets) */
+async function handleOAuthCodes() {
+  const snap = await db
+    .collection("oauthPending")
+    .where("status", "==", "coded")
+    .limit(10)
+    .get();
+  if (snap.empty) return;
+  log(`exchanging ${snap.size} OAuth code(s)...`);
+
+  for (const d of snap.docs) {
+    const { code, uid, redirectUri } = d.data();
+    try {
+      const res = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: CLIENT_ID,
+          client_secret: CLIENT_SECRET,
+          redirect_uri: redirectUri || "https://tubecron.vercel.app/api/youtube/callback",
+          grant_type: "authorization_code",
+        }),
+      });
+      const tokens = await res.json();
+      if (!tokens.refresh_token) throw new Error(`no refresh_token: ${tokens.error || res.status}`);
+
+      let channel = null;
+      try {
+        const chRes = await fetch(
+          "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true",
+          { headers: { Authorization: `Bearer ${tokens.access_token}` } }
+        );
+        const chData = await chRes.json();
+        channel = chData.items?.[0] || null;
+      } catch {}
+
+      await db
+        .doc(`users/${uid}`)
+        .set(
+          {
+            youtube: {
+              refreshToken: tokens.refresh_token,
+              channelId: channel?.id || null,
+              title: channel?.snippet?.title || null,
+              thumbnail: channel?.snippet?.thumbnails?.default?.url || null,
+              subscriberCount: Number(channel?.statistics?.subscriberCount || 0),
+              connectedAt: Date.now(),
+            },
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+
+      await d.ref.update({ status: "done", exchangedAt: Date.now(), code: null });
+      log(`✅ OAuth connected for user ${uid} → ${channel?.snippet?.title || "?"}`);
+    } catch (e) {
+      await d.ref.update({
+        status: "error",
+        error: String(e.message || e).slice(0, 300),
+        erroredAt: Date.now(),
+      });
+      log("❌ oauth exchange failed:", e.message);
+    }
+  }
+}
+
+/** Purane waiting codes expire karo (15 min) */
+async function expireOldCodes() {
+  const snap = await db
+    .collection("oauthPending")
+    .where("status", "==", "waiting")
+    .limit(50)
+    .get();
+  const now = Date.now();
+  for (const d of snap.docs) {
+    if (Number(d.data().expiresAt || 0) < now) {
+      await d.ref.update({ status: "expired" });
+    }
+  }
+}
+
 async function main() {
   if (!CLIENT_ID || !CLIENT_SECRET) throw new Error("GOOGLE_CLIENT_ID/SECRET missing");
+
+  await handleOAuthCodes();
+  await expireOldCodes();
+
   log("scanning due jobs...");
 
   const snap = await db

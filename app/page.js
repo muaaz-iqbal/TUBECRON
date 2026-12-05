@@ -42,7 +42,10 @@ export default function LandingPage() {
       <TopBar user={user} />
 
       {/* ---------- HERO ---------- */}
-      <section className="hero">
+      <section className="hero" style={{ position: "relative", overflow: "hidden" }}>
+        <div className="orb orb-1" />
+        <div className="orb orb-2" />
+        <div className="orb orb-3" />
         <div className="container">
           <div className="hero-badges">
             <span className="chip chip-hot">⚡ YouTube Scheduler</span>
@@ -209,7 +212,7 @@ export default function LandingPage() {
       {/* ---------- CTA ---------- */}
       <section className="section">
         <div className="container">
-          <div className="card card-hot center reveal" style={{ padding: "54px 26px" }}>
+          <div className="card card-hot card-flow center reveal" style={{ padding: "54px 26px" }}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/icon.png" alt="" style={{ width: 74, height: 74, borderRadius: 20, margin: "0 auto 18px", boxShadow: "0 16px 40px rgba(255,45,45,.45)" }} />
             <h2 className="h-sec">Aaj hi schedule shuru karo</h2>

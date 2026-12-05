@@ -941,6 +941,231 @@ tbody tr:hover {
   border-radius: 999px;
 }
 
+/* ---------------- Bar chart (deep analytics) ---------------- */
+.chart {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  height: 190px;
+  padding-top: 6px;
+}
+.chart-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.chart-val {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--muted);
+  height: 14px;
+  white-space: nowrap;
+}
+.chart-bar {
+  width: 100%;
+  max-width: 46px;
+  background: linear-gradient(180deg, #ff6b35, #ff2d2d);
+  border-radius: 8px 8px 3px 3px;
+  transform-origin: bottom;
+  animation: growBar 0.7s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  box-shadow: 0 6px 18px rgba(255, 45, 45, 0.3);
+  transition: filter 0.2s ease, transform 0.2s ease;
+}
+.chart-bar:hover {
+  filter: brightness(1.25);
+  transform: scaleY(1.03);
+}
+@keyframes growBar {
+  from {
+    transform: scaleY(0);
+    opacity: 0.3;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+.chart-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ---------------- Top videos list ---------------- */
+.top-list {
+  display: grid;
+  gap: 8px;
+}
+.top-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 13px;
+  transition: background 0.18s ease, transform 0.18s ease;
+}
+.top-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+  transform: translateX(4px);
+}
+.rank {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--grad);
+  display: grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+.top-thumb {
+  width: 64px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+.top-info {
+  flex: 1;
+  min-width: 0;
+}
+.top-title {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 6px;
+}
+.top-bar {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.top-bar-fill {
+  height: 100%;
+  background: var(--grad);
+  border-radius: 99px;
+  animation: growW 1s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+@keyframes growW {
+  from {
+    width: 0 !important;
+  }
+}
+.top-views {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ---------------- Shine sweep on hover ---------------- */
+.card-shine {
+  position: relative;
+  overflow: hidden;
+}
+.card-shine::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -90%;
+  width: 55%;
+  height: 100%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.09), transparent);
+  transform: skewX(-18deg);
+  transition: left 0.65s ease;
+  pointer-events: none;
+  z-index: 2;
+}
+.card-shine:hover::before {
+  left: 140%;
+}
+
+/* ---------------- Skeleton loading ---------------- */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.045),
+    rgba(255, 255, 255, 0.11),
+    rgba(255, 255, 255, 0.045)
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease infinite;
+  border: 1px solid var(--border);
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ---------------- Floating orbs (landing) ---------------- */
+.orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(72px);
+  opacity: 0.5;
+  pointer-events: none;
+  z-index: 0;
+  animation: orbFloat 13s ease-in-out infinite;
+}
+.orb-1 {
+  width: 340px;
+  height: 340px;
+  background: rgba(255, 45, 45, 0.35);
+  top: -80px;
+  left: -100px;
+}
+.orb-2 {
+  width: 300px;
+  height: 300px;
+  background: rgba(255, 107, 53, 0.28);
+  top: 40px;
+  right: -90px;
+  animation-delay: -4s;
+}
+.orb-3 {
+  width: 260px;
+  height: 260px;
+  background: rgba(77, 163, 255, 0.2);
+  bottom: -60px;
+  left: 35%;
+  animation-delay: -8s;
+}
+@keyframes orbFloat {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(26px, -34px) scale(1.08);
+  }
+}
+
+/* ---------------- Animated gradient border card ---------------- */
+.card-flow {
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--bg-2), var(--bg-2)) padding-box,
+    linear-gradient(120deg, #ff2d2d, #ff6b35, #4da3ff, #ff2d2d) border-box;
+  background-size: 100% 100%, 300% 300%;
+  animation: borderFlow 7s linear infinite;
+}
+@keyframes borderFlow {
+  to {
+    background-position: 0 0, 300% 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

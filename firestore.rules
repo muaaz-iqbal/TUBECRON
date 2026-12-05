@@ -58,6 +58,19 @@ service cloud.firestore {
       allow update, delete: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
     }
 
+    /* ---------------- oauth pending (code → bot exchange) ---------------- */
+    match /oauthPending/{state} {
+      // apne hi pending flows padh sakta hai + admin
+      allow read: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
+      // client sirf apna flow bana sakta hai (state pe uid bind)
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'waiting';
+      // client sirf code/status apne hi doc pe likh sakta hai (bot bhi yahi karta hai)
+      allow update: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
+      allow delete: if (isSignedIn() && resource.data.uid == request.auth.uid) || isAdmin();
+    }
+
     /* ---------------- settings (global, optional) ---------------- */
     match /settings/{id} {
       allow read: if isSignedIn();
